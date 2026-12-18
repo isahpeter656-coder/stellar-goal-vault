@@ -34,13 +34,28 @@ interface User {
 }
 
 // Deterministic time helpers
-const FIXED_NOW = new Date('2023-01-01T00:00:00.000Z');
+export const FIXED_NOW = new Date('2023-01-01T00:00:00.000Z');
 
 export const createFixedDate = (offsetDays: number = 0): Date => {
   const date = new Date(FIXED_NOW);
   date.setDate(date.getDate() + offsetDays);
   return date;
 };
+
+// Re-export deterministic time utilities
+export {
+  BASE_TEST_TIME,
+  BASE_TEST_TIME_SEC,
+  setupDeterministicTime,
+  resetDeterministicTime,
+  advanceTime,
+  advanceTimeBySeconds,
+  advanceTimeByHours,
+  advanceTimeByDays,
+  withDeterministicTime,
+  createDeterministicCampaign,
+  createDeterministicPledge,
+} from './timeTestUtils';
 
 // User Fixtures
 export const createMockUser = (overrides: Partial<User> = {}): User => ({
@@ -55,7 +70,7 @@ export const createMockUser = (overrides: Partial<User> = {}): User => ({
 export const createMockCampaign = (overrides: Partial<Campaign> = {}): Campaign => {
   const startDate = overrides.createdAt || createFixedDate(0);
   const endDate = overrides.endDate || createFixedDate(30);
-  
+
   let status: CampaignStatus = 'draft';
   if (startDate < FIXED_NOW && endDate > FIXED_NOW) {
     status = 'active';
@@ -89,23 +104,25 @@ export const createMockPledge = (overrides: Partial<Pledge> = {}): Pledge => ({
 });
 
 // Helper to create a full lifecycle state
-export const createCampaignState = (overrides: {
-  user?: User;
-  campaign?: Partial<Campaign>;
-  pledges?: Partial<Pledge>[];
-} = {}) => {
+export const createCampaignState = (
+  overrides: {
+    user?: User;
+    campaign?: Partial<Campaign>;
+    pledges?: Partial<Pledge>[];
+  } = {},
+) => {
   const user = overrides.user || createMockUser();
   const campaign = createMockCampaign({
     ...overrides.campaign,
     ownerId: user.id,
   });
-  
-  const pledges = (overrides.pledges || []).map(p => 
+
+  const pledges = (overrides.pledges || []).map((p) =>
     createMockPledge({
       ...p,
       campaignId: campaign.id,
       userId: p.userId || user.id,
-    })
+    }),
   );
 
   return {

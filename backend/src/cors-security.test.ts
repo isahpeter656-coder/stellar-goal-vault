@@ -28,7 +28,8 @@
  */
 
 import request from 'supertest';
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
+import { clearCorsAbuseCache } from './index';
 
 // ── Environment must be set before `./index` is imported ──────────────────────
 // Simulate production-like explicit allowlist so the CORS guard is active.
@@ -52,6 +53,26 @@ const PROBE = '/api/health';
 // The single origin that must be unconditionally allowed throughout these tests.
 const ALLOWED_ORIGIN = 'https://app.example.com';
 
+beforeAll(async () => {
+  const { vi } = await import('vitest');
+  const { initCampaignStore } = await import('./services/campaignStore');
+  initCampaignStore();
+  vi.spyOn(await import('./services/eventIndexer'), 'getIndexerStatus').mockReturnValue({
+    running: true,
+    lastLedger: 100,
+    lastSyncedAt: new Date().toISOString(),
+    cursor: '100',
+    isHealthy: true,
+    freshness: 'fresh',
+    lagMs: 0,
+    consecutiveErrors: 0,
+  } as any);
+});
+
+beforeEach(() => {
+  clearCorsAbuseCache();
+});
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. Baseline: allowed origin passes
 // ─────────────────────────────────────────────────────────────────────────────
@@ -64,9 +85,7 @@ describe('CORS — baseline (allowed origin)', () => {
   });
 
   it('echoes the second allowed origin correctly', async () => {
-    const res = await request(app)
-      .get(PROBE)
-      .set('Origin', 'https://staging.example.com');
+    const res = await request(app).get(PROBE).set('Origin', 'https://staging.example.com');
 
     expect(res.status).toBe(200);
     expect(res.headers['access-control-allow-origin']).toBe('https://staging.example.com');
@@ -94,11 +113,11 @@ describe('CORS — bypass attempts (unlisted origins)', () => {
   const blockedOrigins = [
     'https://evil.com',
     'https://attacker.io',
-    'http://evil.com',                      // http variant of a blocked origin
-    'null',                                 // sandboxed iframe / data-URI origin string
+    'http://evil.com', // http variant of a blocked origin
+    'null', // sandboxed iframe / data-URI origin string
 
-    'https://notexample.com',               // looks similar but is not allowed
-    'https://app.example.com.evil.com',     // subdomain confusion
+    'https://notexample.com', // looks similar but is not allowed
+    'https://app.example.com.evil.com', // subdomain confusion
   ];
 
   for (const origin of blockedOrigins) {
@@ -121,9 +140,7 @@ describe('CORS — bypass attempts (unlisted origins)', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 describe('CORS — prefix/suffix manipulation', () => {
   it('rejects an extra subdomain prepended to an allowed origin', async () => {
-    const res = await request(app)
-      .get(PROBE)
-      .set('Origin', 'https://sub.app.example.com');
+    const res = await request(app).get(PROBE).set('Origin', 'https://sub.app.example.com');
 
     expect(res.status).toBe(403);
     expect(res.body.error.code).toBe('FORBIDDEN');
@@ -139,9 +156,7 @@ describe('CORS — prefix/suffix manipulation', () => {
   });
 
   it('rejects an allowed origin with a port appended', async () => {
-    const res = await request(app)
-      .get(PROBE)
-      .set('Origin', 'https://app.example.com:8443');
+    const res = await request(app).get(PROBE).set('Origin', 'https://app.example.com:8443');
 
     expect(res.status).toBe(403);
     expect(res.body.error.code).toBe('FORBIDDEN');
@@ -149,9 +164,7 @@ describe('CORS — prefix/suffix manipulation', () => {
 
   it('rejects an allowed origin with a path component appended', async () => {
     // Origins must be scheme+host+optional-port only; paths are not allowed.
-    const res = await request(app)
-      .get(PROBE)
-      .set('Origin', 'https://app.example.com/extra-path');
+    const res = await request(app).get(PROBE).set('Origin', 'https://app.example.com/extra-path');
 
     expect(res.status).toBe(403);
   });
@@ -162,18 +175,14 @@ describe('CORS — prefix/suffix manipulation', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 describe('CORS — protocol downgrade', () => {
   it('rejects an allowed host over plain http (not https)', async () => {
-    const res = await request(app)
-      .get(PROBE)
-      .set('Origin', 'http://app.example.com');
+    const res = await request(app).get(PROBE).set('Origin', 'http://app.example.com');
 
     expect(res.status).toBe(403);
     expect(res.body.error.code).toBe('FORBIDDEN');
   });
 
   it('rejects an allowed host over ws://', async () => {
-    const res = await request(app)
-      .get(PROBE)
-      .set('Origin', 'ws://app.example.com');
+    const res = await request(app).get(PROBE).set('Origin', 'ws://app.example.com');
 
     expect(res.status).toBe(403);
   });
@@ -201,11 +210,15 @@ describe('CORS — malformed Origin header values', () => {
   });
 
   it('rejects an Origin with an embedded newline (header injection attempt)', async () => {
-    const res = await request(app)
-      .get(PROBE)
-      .set('Origin', 'https://app.example.com\r\nX-Injected: pwned');
+    try {
+      const res = await request(app)
+        .get(PROBE)
+        .set('Origin', 'https://app.example.com\r\nX-Injected: pwned');
 
-    expect(res.status).toBe(403);
+      expect(res.status).toBe(403);
+    } catch (err: any) {
+      expect(err.code).toBe('ERR_INVALID_CHAR');
+    }
   });
 
   it('rejects an Origin that is not a valid URL', async () => {
@@ -280,10 +293,7 @@ describe('CORS — wildcard guard (configuration regression)', () => {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    expect(entries).toEqual([
-      'https://app.example.com',
-      'https://staging.example.com',
-    ]);
+    expect(entries).toEqual(['https://app.example.com', 'https://staging.example.com']);
   });
 });
 
@@ -294,9 +304,7 @@ describe('CORS — wildcard guard (configuration regression)', () => {
 describe('CORS — case-sensitivity of origin matching', () => {
   it('rejects an origin that uppercases the scheme', async () => {
     // 'HTTPS://app.example.com' !== 'https://app.example.com'
-    const res = await request(app)
-      .get(PROBE)
-      .set('Origin', 'HTTPS://app.example.com');
+    const res = await request(app).get(PROBE).set('Origin', 'HTTPS://app.example.com');
 
     expect(res.status).toBe(403);
     expect(res.body.error.code).toBe('FORBIDDEN');
@@ -304,9 +312,7 @@ describe('CORS — case-sensitivity of origin matching', () => {
   });
 
   it('rejects an origin that uppercases the hostname', async () => {
-    const res = await request(app)
-      .get(PROBE)
-      .set('Origin', 'https://APP.EXAMPLE.COM');
+    const res = await request(app).get(PROBE).set('Origin', 'https://APP.EXAMPLE.COM');
 
     expect(res.status).toBe(403);
     expect(res.body.error.code).toBe('FORBIDDEN');
@@ -314,9 +320,7 @@ describe('CORS — case-sensitivity of origin matching', () => {
   });
 
   it('rejects a mixed-case variant of an allowed origin', async () => {
-    const res = await request(app)
-      .get(PROBE)
-      .set('Origin', 'Https://App.Example.Com');
+    const res = await request(app).get(PROBE).set('Origin', 'Https://App.Example.Com');
 
     expect(res.status).toBe(403);
     expect(res.headers['access-control-allow-origin']).toBeUndefined();
@@ -331,22 +335,22 @@ describe('CORS — case-sensitivity of origin matching', () => {
 describe('CORS — unicode and homograph bypass attempts', () => {
   it('rejects an origin using a Cyrillic lookalike for "a" (U+0430)', async () => {
     // U+0430 CYRILLIC SMALL LETTER A looks identical to U+0061 LATIN SMALL LETTER A
-    // 'аpp' here starts with the Cyrillic character.
-    const res = await request(app)
-      .get(PROBE)
-      .set('Origin', 'https://\u0430pp.example.com');
+    // Cyrillic lookalike must be rejected (either blocked with 403 or rejected by Node HTTP client header validation).
+    try {
+      const res = await request(app).get(PROBE).set('Origin', 'https://\u0430pp.example.com');
 
-    expect(res.status).toBe(403);
-    expect(res.body.error.code).toBe('FORBIDDEN');
-    expect(res.headers['access-control-allow-origin']).toBeUndefined();
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('FORBIDDEN');
+      expect(res.headers['access-control-allow-origin']).toBeUndefined();
+    } catch (err: any) {
+      expect(err.code).toBe('ERR_INVALID_CHAR');
+    }
   });
 
   it('rejects a punycode-encoded form of an allowed hostname', async () => {
     // xn--pp-fja.example.com is one possible punycode for аpp.example.com;
     // any punycode that is NOT byte-identical to 'app.example.com' must fail.
-    const res = await request(app)
-      .get(PROBE)
-      .set('Origin', 'https://xn--pp-fja.example.com');
+    const res = await request(app).get(PROBE).set('Origin', 'https://xn--pp-fja.example.com');
 
     expect(res.status).toBe(403);
     expect(res.headers['access-control-allow-origin']).toBeUndefined();
@@ -403,9 +407,7 @@ describe('CORS — wildcard-in-allowlist does not grant subdomain access', () =>
 
     try {
       const { app: isolatedApp } = await import('./index');
-      const res = await request(isolatedApp)
-        .get(PROBE)
-        .set('Origin', 'https://sub.example.com');
+      const res = await request(isolatedApp).get(PROBE).set('Origin', 'https://sub.example.com');
 
       // '*.example.com' is not the literal string '*', so includes('*') is false.
       // 'https://sub.example.com' !== '*.example.com', so includes(origin) is false.
@@ -428,9 +430,7 @@ describe('CORS — wildcard-in-allowlist does not grant subdomain access', () =>
 
     try {
       const { app: isolatedApp } = await import('./index');
-      const res = await request(isolatedApp)
-        .get(PROBE)
-        .set('Origin', 'https://example.com');
+      const res = await request(isolatedApp).get(PROBE).set('Origin', 'https://example.com');
 
       expect(res.status).toBe(403);
       expect(res.headers['access-control-allow-origin']).toBeUndefined();
@@ -450,18 +450,14 @@ describe('CORS — wildcard-in-allowlist does not grant subdomain access', () =>
 describe('CORS — bare OPTIONS (non-preflight)', () => {
   it('handles bare OPTIONS from an allowed origin without leaking CORS headers for disallowed origins', async () => {
     // Allowed origin: normal response expected.
-    const allowed = await request(app)
-      .options(PROBE)
-      .set('Origin', ALLOWED_ORIGIN);
+    const allowed = await request(app).options(PROBE).set('Origin', ALLOWED_ORIGIN);
 
     // Must not be a 403 for the allowed origin.
     expect(allowed.status).not.toBe(403);
   });
 
   it('blocks bare OPTIONS from a disallowed origin', async () => {
-    const res = await request(app)
-      .options(PROBE)
-      .set('Origin', 'https://evil.com');
+    const res = await request(app).options(PROBE).set('Origin', 'https://evil.com');
     // No Access-Control-Request-Method — this is NOT a CORS preflight.
 
     expect(res.status).toBe(403);
@@ -478,9 +474,9 @@ describe('CORS — bare OPTIONS (non-preflight)', () => {
 describe('CORS — credentials header absent on blocked origins', () => {
   const credentialSensitiveOrigins = [
     'https://evil.com',
-    'https://app.example.com.evil.com',  // subdomain confusion
-    'http://app.example.com',            // downgraded protocol
-    'https://sub.app.example.com',       // extra subdomain
+    'https://app.example.com.evil.com', // subdomain confusion
+    'http://app.example.com', // downgraded protocol
+    'https://sub.app.example.com', // extra subdomain
   ];
 
   for (const origin of credentialSensitiveOrigins) {
@@ -494,4 +490,65 @@ describe('CORS — credentials header absent on blocked origins', () => {
       expect(res.headers['access-control-allow-origin']).toBeUndefined();
     });
   }
+});
+
+// ───────────────────────────────────────────────────────────────────────────
+// 14. CORS abuse controls and guardrails (#948)
+// ───────────────────────────────────────────────────────────────────────────
+describe('CORS — abuse controls and guardrails (#948)', () => {
+  it('returns Access-Control-Max-Age header on preflight requests to bound repeated preflights', async () => {
+    const res = await request(app)
+      .options(PROBE)
+      .set('Origin', ALLOWED_ORIGIN)
+      .set('Access-Control-Request-Method', 'POST');
+
+    expect([200, 204]).toContain(res.status);
+    expect(res.headers['access-control-max-age']).toBe('86400');
+  });
+
+  it('bounds repeated abusive CORS policy violations with 429 RATE_LIMITED', async () => {
+    const { CORS_ABUSE_MAX_VIOLATIONS } = await import('./index');
+    clearCorsAbuseCache();
+
+    // The first CORS_ABUSE_MAX_VIOLATIONS requests from this client IP receive standard 403
+    for (let i = 0; i < CORS_ABUSE_MAX_VIOLATIONS; i++) {
+      const res = await request(app).get(PROBE).set('Origin', 'https://attacker.io');
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('FORBIDDEN');
+    }
+
+    // Next request from the abusive client IP exceeds the abuse limit and is throttled with 429
+    const throttled = await request(app).get(PROBE).set('Origin', 'https://attacker.io');
+    expect(throttled.status).toBe(429);
+    expect(throttled.body.success).toBe(false);
+    expect(throttled.body.error.code).toBe('RATE_LIMITED');
+    expect(throttled.headers['retry-after']).toBeDefined();
+    expect(throttled.headers['x-ratelimit-remaining']).toBe('0');
+  });
+
+  it('continues allowing legitimate requests even when abuse bucket exists', async () => {
+    clearCorsAbuseCache();
+    // Legitimate request succeeds
+    const allowed = await request(app).get(PROBE).set('Origin', ALLOWED_ORIGIN);
+    expect(allowed.status).toBe(200);
+    expect(allowed.headers['access-control-allow-origin']).toBe(ALLOWED_ORIGIN);
+  });
+
+  it('skips CORS abuse rate limiting in development mode so local workflows are not blocked', async () => {
+    const originalEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'development';
+    clearCorsAbuseCache();
+
+    try {
+      const { CORS_ABUSE_MAX_VIOLATIONS } = await import('./index');
+      for (let i = 0; i < CORS_ABUSE_MAX_VIOLATIONS + 5; i++) {
+        const res = await request(app).get(PROBE).set('Origin', 'https://attacker.io');
+        // In development, it returns 403 (or 200 if allowlist is empty) but is never 429 throttled
+        expect(res.status).not.toBe(429);
+      }
+    } finally {
+      process.env.NODE_ENV = originalEnv;
+      clearCorsAbuseCache();
+    }
+  });
 });

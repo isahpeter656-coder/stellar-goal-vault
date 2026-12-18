@@ -1,5 +1,3 @@
-
-
 import { FormEvent, useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import { MousePointer2, Download, Link as LinkIcon } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -17,6 +15,7 @@ import { useCampaignShareCard } from './CampaignShareCard';
 import { useToast } from '../hooks/useToast';
 import { ShareButtons } from './ShareButtons';
 import { useMinDisplayTime } from '../hooks/useMinDisplayTime';
+import { safeErrorMessage } from '../lib/signingErrors';
 
 interface CampaignDetailPanelProps {
   campaign: Campaign | null;
@@ -26,6 +25,7 @@ interface CampaignDetailPanelProps {
   isLoading?: boolean;
   isPledgePending?: boolean;
   notFoundCampaignId?: string | null;
+  walletNetworkPassphrase?: string | null;
   onConnectWallet?: () => Promise<void>;
   onDisconnectWallet?: () => void;
   onPledge?: (campaignId: string, amount: number, assetCode: string) => Promise<void>;
@@ -47,10 +47,7 @@ function describePledgeError(error: unknown): string {
   if (code && FEE_ESTIMATION_ERROR_CODES.has(code)) {
     return 'Could not estimate fee. Check your connection and retry.';
   }
-  if (error instanceof Error && error.message.trim().length > 0) {
-    return error.message;
-  }
-  return 'The pledge could not be completed. Please try again.';
+  return safeErrorMessage(error, 'The pledge could not be completed. Please try again.');
 }
 
 function networkName(config: AppConfig | null | undefined): string {
@@ -59,10 +56,10 @@ function networkName(config: AppConfig | null | undefined): string {
   if (!passphrase) {
     return 'Configured network';
   }
-  if (passphrase === 'Test SDF Network ; September 2015') {
+  if (passphrase.includes('Test SDF Network') || passphrase.includes('Test DF Network')) {
     return 'Stellar Testnet';
   }
-  if (passphrase === 'Public Global Stellar Network ; September 2015') {
+  if (passphrase.includes('Public Global Stellar Network')) {
     return 'Stellar Mainnet';
   }
 
@@ -77,15 +74,16 @@ export function CampaignDetailPanel({
   isLoading = false,
   isPledgePending = false,
   notFoundCampaignId = null,
+  walletNetworkPassphrase = null,
   onConnectWallet = async () => {},
   onDisconnectWallet = () => {},
   onPledge = async () => {},
   onClaim = async () => {},
   onRefund = async () => {},
 }: CampaignDetailPanelProps) {
-  const [pledgeAmount, setPledgeAmount] = useState('25');
-  const [pledgeToken, setPledgeToken] = useState('');
-  const [refundContributor, setRefundContributor] = useState('');
+  const [pledgeAmount, setPledgeAmount] = useState<string>('25');
+  const [pledgeToken, setPledgeToken] = useState<string>('');
+  const [refundContributor, setRefundContributor] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [pledgeError, setPledgeError] = useState<string | null>(null);
   const [pledgeSuccess, setPledgeSuccess] = useState(false);
@@ -94,6 +92,24 @@ export function CampaignDetailPanel({
   const walletReady = appConfig?.walletIntegrationReady ?? false;
   const { downloadPng, toDataUrl } = useCampaignShareCard();
   const { addToast } = useToast();
+  const pledgeErrorRef = useRef<HTMLDivElement | null>(null);
+  const pledgeSuccessRef = useRef<HTMLDivElement | null>(null);
+
+  // Detect wallet/application network mismatch. The wallet reports the network it is currently
+  // configured for (walletNetworkPassphrase); when it differs from the app's
+  // configured passphrase we must block submission and surface a recovery path.
+  const appNetworkPassphrase =
+    appConfig?.networkPassphrase ?? appConfig?.soroban?.networkPassphrase ?? null;
+  const activeWalletNetworkPassphrase = walletNetworkPassphrase ?? appConfig?.walletNetworkPassphrase ?? null;
+  const hasNetworkMismatch = Boolean(
+    connectedWallet &&
+      appNetworkPassphrase &&
+      activeWalletNetworkPassphrase &&
+      appNetworkPassphrase !== activeWalletNetworkPassphrase,
+  );
+  const networkMismatchMessage = hasNetworkMismatch
+    ? `Network mismatch: your wallet is on ${networkName({ ...(appConfig ?? {}), networkPassphrase: activeWalletNetworkPassphrase } as AppConfig)} but this app uses ${networkName(appConfig)}. Switch your Freighter network to ${networkName(appConfig)} and reconnect.`
+    : null;
 
   const handleDownloadPng = useCallback(() => {
     if (!campaign) return;
@@ -104,11 +120,17 @@ export function CampaignDetailPanel({
   const handleCopyLink = useCallback(() => {
     if (!campaign) return;
     const url = `${window.location.origin}/campaigns/${campaign.id}`;
-    navigator.clipboard.writeText(url).then(() => {
-      addToast('Campaign link copied to clipboard.', 'success', { href: url, label: url.slice(0, 40) + '…' });
-    }).catch(() => {
-      addToast('Failed to copy link.', 'error');
-    });
+    navigator.clipboard
+      .writeText(url)
+      .then(() => {
+        addToast('Campaign link copied to clipboard.', 'success', {
+          href: url,
+          label: url.slice(0, 40) + '…',
+        });
+      })
+      .catch(() => {
+        addToast('Failed to copy link.', 'error');
+      });
   }, [campaign, addToast]);
 
   useEffect(() => {
@@ -123,7 +145,18 @@ export function CampaignDetailPanel({
     };
   }, []);
 
+  // Announce pledge errors and successes to screen readers without moving focus.
+  useEffect(() => {
+    if (pledgeError && pledgeErrorRef.current) {
+      pledgeErrorRef.current.focus();
+    }
+  }, [pledgeError]);
 
+  useEffect(() => {
+    if (pledgeSuccess && pledgeSuccessRef.current) {
+      pledgeSuccessRef.current.focus();
+    }
+  }, [pledgeSuccess]);
 
   const showSkeleton = useMinDisplayTime(isLoading);
   if (showSkeleton) {
@@ -156,7 +189,8 @@ export function CampaignDetailPanel({
         <div className="section-heading">
           <h2>Campaign not found</h2>
           <p className="muted">
-            The campaign <code>#{notFoundCampaignId}</code> does not exist or may have been removed.
+            The campaign <code>#{notFoundCampaignId}</code> does not exist or may have been
+            removed.
           </p>
         </div>
         <div style={{ marginTop: 24 }}>
@@ -185,6 +219,9 @@ export function CampaignDetailPanel({
   // opens. If that simulation fails, surface a retry-able error next to the
   // pledge button instead of only relying on the toast.
   const selectedToken = pledgeToken || activeCampaign.assetCode;
+  const availableTokens = Array.from(
+    new Set([ ...(activeCampaign.acceptedTokens ?? []), activeCampaign.assetCode ]),
+  );
 
   async function submitPledge() {
     setPledgeError(null);
@@ -192,6 +229,13 @@ export function CampaignDetailPanel({
     if (pledgeSuccessTimerRef.current !== null) {
       clearTimeout(pledgeSuccessTimerRef.current);
       pledgeSuccessTimerRef.current = null;
+    }
+    // Never submit a transaction when the wallet network differs from the app's
+    // configured network. Surface an actionable message instead of attempting the
+    // signing flow.
+    if (hasNetworkMismatch) {
+      addToast(networkMismatchMessage ?? 'Network mismatch.', 'error');
+      return;
     }
     setIsSubmitting(true);
     try {
@@ -216,6 +260,10 @@ export function CampaignDetailPanel({
   }
 
   async function handleRefund() {
+    if (hasNetworkMismatch) {
+      addToast(networkMismatchMessage ?? 'Network mismatch.', 'error');
+      return;
+    }
     setIsSubmitting(true);
     try {
       await onRefund(activeCampaign.id, refundContributor.trim());
@@ -225,6 +273,10 @@ export function CampaignDetailPanel({
   }
 
   async function handleClaim() {
+    if (hasNetworkMismatch) {
+      addToast(networkMismatchMessage ?? 'Network mismatch.', 'error');
+      return;
+    }
     setIsSubmitting(true);
     try {
       await onClaim(activeCampaign);
@@ -236,9 +288,7 @@ export function CampaignDetailPanel({
   return (
     <section className="card detail-panel" aria-labelledby="campaign-detail-title">
       {/* Full-width Campaign Banner */}
-      <div
-        className="campaign-detail-banner"
-      >
+      <div className="campaign-detail-banner">
         {activeCampaign.metadata?.imageUrl && !bannerImageError ? (
           <img
             src={activeCampaign.metadata.imageUrl}
@@ -256,7 +306,9 @@ export function CampaignDetailPanel({
 
       <div className="wallet-status" role="group" aria-labelledby="wallet-status-title">
         <div>
-          <h3 id="wallet-status-title" className="wallet-status-title">Wallet status</h3>
+          <h3 id="wallet-status-title" className="wallet-status-title">
+            Wallet status
+          </h3>
           <p className="muted">
             {connectedWallet
               ? `Connected to ${networkName(appConfig)}`
@@ -289,14 +341,15 @@ export function CampaignDetailPanel({
               onClick={() => {
                 void onConnectWallet();
               }}
-              disabled={isSubmitting || isConnectingWallet}
+              disabled={isConnectingWallet}
             >
-              {isConnectingWallet ? 'Connecting...' : 'Connect Wallet'}
+              {isConnectingWallet ? 'Connecting…' : 'Connect Wallet'}
             </button>
           )}
         </div>
       </div>
 
+      {/* Campaign Summary Stats with deterministic Countdown */}
       <div className="detail-grid" role="group" aria-label="Campaign summary">
         <article className="detail-stat">
           <span>Campaign ID</span>
@@ -329,102 +382,77 @@ export function CampaignDetailPanel({
         </article>
         <article className="detail-stat">
           <span>Time left</span>
-          <strong><Countdown deadline={activeCampaign.deadline} /></strong>
+          <strong>
+            <Countdown deadline={activeCampaign.deadline} />
+          </strong>
         </article>
       </div>
 
-      <Suspense fallback={<div className="contributor-summary" aria-busy="true">Loading contributors…</div>}>
-        <ContributorSummary
-          campaignId={activeCampaign.id}
-          assetCode={activeCampaign.assetCode}
-          isLoading={isLoading}
-        />
-      </Suspense>
-
-      {!walletReady ? (
-        <p className="pending-note">
-          Wallet integration is not fully configured yet. Freighter actions that require Soroban
-          contract calls may stay disabled until backend config is set.
-        </p>
+      {hasNetworkMismatch ? (
+        <div className="network-mismatch-banner" role="alert">
+          <strong>Network mismatch</strong>
+          <p>{networkMismatchMessage}</p>
+        </div>
       ) : null}
 
       <form
-        className="form-grid"
-        aria-label="Pledge campaign"
+        className="pledge-form form-grid"
+        aria-label="Pledge form"
         aria-busy={isSubmitting || isPledgePending}
-        aria-describedby={pledgeError ? 'pledge-error' : undefined}
         onSubmit={handlePledge}
       >
-        <label className="field-group">
-          <span>Connected contributor</span>
+        <div className="form-field field-group">
+          <label htmlFor="pledge-amount">Amount</label>
           <input
-            type="text"
-            value={connectedWallet ?? ''}
-            placeholder="Connect a wallet to use the pledge flow"
-            readOnly
+            id="pledge-amount"
+            aria-label="Amount"
+            type="number"
+            min="0"
+            step="any"
+            value={pledgeAmount}
+            onChange={(e) => setPledgeAmount(e.target.value)}
+            disabled={isSubmitting || isPledgePending}
+            aria-description="pledge-amount-help"
+            required
           />
-        </label>
-
-        {activeCampaign.acceptedTokens?.length > 1 && (
-          <label className="field-group">
-            <span>Token</span>
-            <select value={selectedToken} onChange={(e) => setPledgeToken(e.target.value)} required disabled={isSubmitting || isPledgePending}>
-              {activeCampaign.acceptedTokens.map((token) => (
+          <small id="pledge-amount-help" className="muted">
+            Enter the amount you want to pledge.
+          </small>
+        </div>
+        {!activeCampaign.acceptedTokens || activeCampaign.acceptedTokens.length > 1 ? (
+          <div className="form-field field-group">
+            <label htmlFor="pledge-token">Asset</label>
+            <select
+              id="pledge-token"
+              aria-label="Asset"
+              value={pledgeToken}
+              onChange={(e) => setPledgeToken(e.target.value)}
+              disabled={isSubmitting || isPledgePending}
+            >
+              <option value="">Default ({activeCampaign.assetCode})</option>
+              {availableTokens.map((token) => (
                 <option key={token} value={token}>
                   {token}
                 </option>
               ))}
             </select>
-          </label>
-        )}
-
-        <label className="field-group">
-          <span>Pledge amount</span>
-          <input
-            type="number"
-            min="0.01"
-            step="0.01"
-            value={pledgeAmount}
-            onChange={(event) => setPledgeAmount(event.target.value)}
-            required
-            disabled={isSubmitting || isPledgePending}
-          />
-        </label>
-
-        <div className="action-row campaign-detail-actions">
+          </div>
+        ) : null}
+        <div className="form-actions action-row campaign-detail-actions">
           <button
             className="btn-primary"
             type="submit"
             disabled={
               isSubmitting ||
               isPledgePending ||
-              !activeCampaign.progress.canPledge ||
-              !connectedWallet
+              !activeCampaign.progress.canPledge
             }
           >
-            {isSubmitting || isPledgePending ? 'Submitting...' : 'Add pledge'}
-          </button>
-
-          <button
-            className="btn-ghost"
-            type="button"
-            disabled={
-              isSubmitting ||
-              !activeCampaign.progress.canClaim ||
-              !connectedWallet ||
-              connectedWallet !== activeCampaign.creator ||
-              !walletReady
-            }
-            onClick={() => {
-              void handleClaim();
-            }}
-          >
-            Claim vault
+            {isSubmitting || isPledgePending ? 'Submitting...' : 'Pledge'}
           </button>
         </div>
-
         {pledgeError ? (
-          <div className="pledge-error" id="pledge-error" role="alert" aria-live="assertive">
+          <div className="pledge-error form-error" role="alert" ref={pledgeErrorRef} tabIndex={-1}>
             <p className="error-text">{pledgeError}</p>
             <button
               className="btn-ghost"
@@ -438,13 +466,17 @@ export function CampaignDetailPanel({
             </button>
           </div>
         ) : null}
-
         {pledgeSuccess ? (
-          <p className="form-success" role="status" aria-live="polite">
-            Pledge submitted successfully.
-          </p>
+          <div
+            className="form-success"
+            role="status"
+            aria-live="polite"
+            ref={pledgeSuccessRef}
+            tabIndex={-1}
+          >
+            Your pledge was submitted successfully. Pledge submitted successfully.
+          </div>
         ) : null}
-
         {!activeCampaign.progress.canPledge && !isSubmitting && !isPledgePending ? (
           <p className="muted" style={{ fontSize: '0.875rem', marginTop: 4 }}>
             {activeCampaign.progress.status === 'funded'
@@ -458,40 +490,6 @@ export function CampaignDetailPanel({
         ) : null}
       </form>
 
-      <div
-        className="form-grid"
-        style={{ marginTop: 16 }}
-        role="group"
-        aria-label="Refund contributor"
-      >
-        <label className="field-group">
-          <span>Refund contributor</span>
-          <input
-            type="text"
-            value={refundContributor}
-            onChange={(event) => setRefundContributor(event.target.value)}
-            placeholder="G... contributor public key"
-          />
-        </label>
-
-        <div className="action-row campaign-detail-actions">
-          <button
-            className="btn-ghost"
-            type="button"
-            disabled={
-              isSubmitting ||
-              !activeCampaign.progress.canRefund ||
-              refundContributor.trim().length === 0
-            }
-            onClick={() => {
-              void handleRefund();
-            }}
-          >
-            Refund contributor
-          </button>
-        </div>
-      </div>
-
       {isPledgePending ? (
         <p className="pending-note" role="status" aria-live="polite">
           The pledge transaction is in flight. Campaign state will refresh after the backend
@@ -499,30 +497,62 @@ export function CampaignDetailPanel({
         </p>
       ) : null}
 
-      {activeCampaign.metadata?.externalLink ? (
-        <div className="external-link-container">
-          <a
-            href={activeCampaign.metadata.externalLink}
-            target="_blank"
-            rel="noopener noreferrer"
+      <div className="form-grid" role="group" aria-label="Refund contributor">
+        <label className="field-group">
+          <span>Refund contributor</span>
+          <input
+            type="text"
+            value={refundContributor}
+            onChange={(e) => setRefundContributor(e.target.value)}
+            placeholder="G... contributor public key"
+            disabled={isSubmitting}
+          />
+        </label>
+        <div className="action-row campaign-detail-actions">
+          <button
             className="btn-ghost"
+            type="button"
+            onClick={handleRefund}
+            disabled={
+              isSubmitting ||
+              hasNetworkMismatch ||
+              !activeCampaign.progress?.canRefund ||
+              refundContributor.trim().length === 0
+            }
           >
-            Visit project website
-          </a>
+            Refund contributor
+          </button>
+        </div>
+      </div>
+
+      {activeCampaign.progress?.canClaim ? (
+        <div className="form-actions">
+          <button
+            className="btn-primary"
+            type="button"
+            onClick={handleClaim}
+            disabled={isSubmitting || hasNetworkMismatch}
+          >
+            Claim funds
+          </button>
         </div>
       ) : null}
 
-      <div className="share-actions" role="group" aria-label="Campaign actions">
+      <div className="detail-actions" role="group" aria-label="Campaign actions">
         <button className="btn-ghost" type="button" onClick={handleDownloadPng}>
-          <Download size={16} />
-          Download PNG
+          <Download size={16} aria-hidden="true" />
+          Download card
         </button>
         <button className="btn-ghost" type="button" onClick={handleCopyLink}>
-          <LinkIcon size={16} />
+          <LinkIcon size={16} aria-hidden="true" />
           Copy link
         </button>
+        <ShareButtons campaign={activeCampaign} />
       </div>
-      <ShareButtons campaign={activeCampaign} />
+
+      <Suspense fallback={null}>
+        <ContributorSummary campaignId={activeCampaign.id} assetCode={activeCampaign.assetCode} />
+      </Suspense>
     </section>
   );
 }

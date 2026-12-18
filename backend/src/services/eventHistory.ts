@@ -38,7 +38,7 @@ export interface BlockchainMetadata {
   ledgerCloseTime?: number;
   eventIndex?: number;
   contractId?: string;
-  source?: 'local' | 'soroban';
+  source?: 'local' | 'soroban' | 'soroban_backfill';
 }
 
 export interface CampaignEvent {
@@ -351,7 +351,9 @@ function rowToTimelineItem(row: TimelineRow): TimelineItem {
     type = 'pledge';
     parsedMetadata = undefined;
   } else {
-    parsedMetadata = row.metadata ? (JSON.parse(row.metadata) as Record<string, unknown>) : undefined;
+    parsedMetadata = row.metadata
+      ? (JSON.parse(row.metadata) as Record<string, unknown>)
+      : undefined;
 
     switch (row.event_type) {
       case 'created':
